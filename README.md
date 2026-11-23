@@ -1,5 +1,7 @@
 # AI Automation Agent
 
+[![CI](https://github.com/QLINGHL/ai-automation-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/QLINGHL/ai-automation-agent/actions/workflows/ci.yml)
+
 A Python CLI agent that uses **LLM tool / function calling** to run multi-step
 automation workflows over articles, web pages, and CSV data:
 
@@ -136,6 +138,8 @@ Run the tool tests with:
 python test_tools.py        # or: pytest test_tools.py
 python test_agent.py        # or: pytest test_agent.py (agent-loop stats)
 ```
+
+The same two files run in GitHub Actions CI on every push and pull request to `main` (Python 3.12).
 
 ### 5. Free-form agent loop (requires an API key)
 
