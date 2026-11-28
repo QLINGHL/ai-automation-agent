@@ -207,7 +207,24 @@ def test_registry_csv_to_markdown_and_schema():
     assert "| 1003 |" not in markdown
     names = [s["function"]["name"] for s in agent.TOOL_SCHEMAS]
     assert "csv_to_markdown" in names
-    assert len(names) == 11
+    assert len(names) == 12
+
+
+def test_registry_classify_text_and_schema():
+    registry = agent.build_registry(None)
+    result = json.loads(
+        registry["classify_text"](
+            "My invoice is wrong, please refund the double charge.",
+            ["billing", "shipping"],
+            keywords={"billing": ["invoice", "refund", "charge"]},
+        )
+    )
+    assert result["label"] == "billing"
+    assert result["method"] == "offline"
+    names = [s["function"]["name"] for s in agent.TOOL_SCHEMAS]
+    assert "classify_text" in names
+    schema = next(s for s in agent.TOOL_SCHEMAS if s["function"]["name"] == "classify_text")
+    assert schema["function"]["parameters"]["required"] == ["text", "categories"]
 
 
 if __name__ == "__main__":

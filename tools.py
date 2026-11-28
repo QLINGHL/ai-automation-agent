@@ -5,8 +5,8 @@ Every tool is a plain Python function. The same functions are:
 * exposed to the LLM through JSON schemas (see TOOL_SCHEMAS in agent.py), and
 * called directly by the deterministic offline pipeline in demo mode.
 
-Tools that conceptually need an LLM (summarize / key points / translate)
-accept an optional ``llm`` argument. When no LLM is available they fall back
+Tools that conceptually need an LLM (summarize / key points / translate /
+classify / structured extraction) accept an optional ``llm`` argument. When no LLM is available they fall back
 to deterministic offline implementations, so the full workflow always runs
 end to end -- with or without an API key. The data tools (``analyze_csv``,
 ``extract_keywords``, ``text_stats``) are pure standard library and work
@@ -655,3 +655,138 @@ def extract_structured(text: str, schema: dict, llm=None) -> dict:
         except Exception:
             pass  # any LLM failure falls back to the offline extractor
     return _offline_extract(text, schema)
+
+
+# --------------------------------------------------------------------------
+# Text classification (LLM mode + offline keyword fallback)
+# --------------------------------------------------------------------------
+
+
+def _classify_keywords_for(category: str, keywords: dict | None) -> list[str]:
+    """Keyword list for one category: explicit hints, else its own words.
+
+    Explicit ``keywords`` win when given. Otherwise the category name is
+    split into words (stopwords and 1-2 letter words dropped); a name with
+    no usable word left (e.g. "IT") falls back to the raw name itself.
+    """
+    if keywords is not None and category in keywords:
+        terms = [str(term).strip().lower() for term in keywords[category]]
+        return [term for term in terms if term]
+    words = [
+        w
+        for w in re.findall(r"[a-zA-Z']+", category.lower())
+        if w not in _STOPWORDS and len(w) > 2
+    ]
+    return words or [category.lower()]
+
+
+def _term_pattern(term: str) -> str:
+    """Word-boundary regex for one keyword.
+
+    Terms of 4+ letters also match morphological variants (``crash``
+    matches ``crashing`` / ``crashed``); short terms stay exact so
+    ``car`` never matches ``card``.
+    """
+    pattern = r"\b" + re.escape(term)
+    if len(term) >= 4 and term[-1].isalnum():
+        pattern += r"\w*"
+    return pattern + r"\b"
+
+
+def _offline_classify(text: str, categories: list[str], keywords: dict | None) -> dict:
+    """Score every category by keyword hits; ties go to the first category.
+
+    Returns ``label`` (best category, or ``None`` when nothing matched),
+    ``confidence`` (the winner's share of all hits, 0.0 with no hits) and
+    the raw per-category hit counts, so callers can see the margin.
+    """
+    lowered = text.lower()
+    scores: dict[str, int] = {}
+    for category in categories:
+        hits = 0
+        for term in _classify_keywords_for(category, keywords):
+            hits += len(re.findall(_term_pattern(term), lowered))
+        scores[category] = hits
+    total = sum(scores.values())
+    if total == 0:
+        return {"label": None, "confidence": 0.0, "scores": scores, "method": "offline"}
+    best = max(categories, key=lambda c: (scores[c], -categories.index(c)))
+    return {
+        "label": best,
+        "confidence": round(scores[best] / total, 4),
+        "scores": scores,
+        "method": "offline",
+    }
+
+
+def classify_text(
+    text: str,
+    categories: list[str],
+    keywords: dict | None = None,
+    llm=None,
+) -> dict:
+    """Classify text into exactly one of the given categories.
+
+    ``categories`` is a non-empty list of distinct labels (case-insensitive
+    duplicates are rejected). ``keywords`` optionally maps a category to
+    its hint words; without it, the category name's own words are used.
+
+    With an LLM available, the model picks the label and a 0-1 confidence
+    and returns them as JSON; an unparsable answer, a label outside the
+    list, or any LLM error falls back to the deterministic offline
+    keyword scorer, so the tool always returns a usable result. The
+    returned dict is ``{"label", "confidence", "scores", "method"}``,
+    where ``scores`` are the offline keyword hit counts per category
+    (also in LLM mode, as a diagnostic) and ``method`` is ``"llm"`` or
+    ``"offline"``. ``label`` is ``None`` with confidence 0.0 when the
+    offline scorer finds no keyword hit at all.
+    """
+    if not categories or not isinstance(categories, list):
+        raise ValueError("categories must be a non-empty list")
+    cleaned = [str(c).strip() for c in categories]
+    if any(not c for c in cleaned):
+        raise ValueError("categories must not contain empty labels")
+    if len({c.lower() for c in cleaned}) != len(cleaned):
+        raise ValueError("categories must be distinct (case-insensitive)")
+    if keywords is not None:
+        unknown = sorted(set(keywords) - set(cleaned))
+        if unknown:
+            raise ValueError(f"keywords given for unknown categories: {unknown}")
+    text = (text or "")[:MAX_TEXT_CHARS]
+
+    offline = _offline_classify(text, cleaned, keywords)
+    if not text.strip():
+        return offline
+
+    if llm is not None and llm.available:
+        try:
+            raw = llm.complete(
+                "Classify the text below into exactly one of these "
+                f"categories: {', '.join(cleaned)}. Return ONLY a JSON "
+                'object like {"label": "<one of the categories>", '
+                '"confidence": 0.0-1.0}. Do not add commentary or other '
+                "keys.\n\n"
+                f"Text:\n{text}",
+                system="You are a precise text-classification assistant. "
+                "Output only valid JSON, no commentary.",
+            )
+            parsed = _extract_first_json(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("model output is not a JSON object")
+            label = parsed.get("label")
+            match = next(
+                (c for c in cleaned if str(label).strip().lower() == c.lower()),
+                None,
+            )
+            confidence = float(parsed.get("confidence"))
+            if match is None or not 0.0 <= confidence <= 1.0:
+                raise ValueError("model returned an invalid label or confidence")
+            return {
+                "label": match,
+                "confidence": round(confidence, 4),
+                "scores": offline["scores"],
+                "method": "llm",
+            }
+        except Exception:
+            pass  # any LLM failure falls back to the offline scorer
+    return offline

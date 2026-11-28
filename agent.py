@@ -87,6 +87,11 @@ def build_registry(llm: LLMClient) -> dict:
             indent=2,
             ensure_ascii=False,
         ),
+        "classify_text": lambda text, categories, keywords=None: json.dumps(
+            tools.classify_text(text, categories, keywords=keywords, llm=llm),
+            indent=2,
+            ensure_ascii=False,
+        ),
     }
 
 
@@ -236,6 +241,35 @@ TOOL_SCHEMAS = [
                     },
                 },
                 "required": ["text", "schema"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "classify_text",
+            "description": "Classify a text into exactly one of the given "
+            "categories and return the label with a 0-1 confidence plus "
+            "per-category keyword hit counts. LLM mode when an API key is "
+            "set, deterministic offline keyword scoring otherwise.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "categories": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Non-empty list of distinct labels "
+                        "to choose from.",
+                    },
+                    "keywords": {
+                        "type": "object",
+                        "description": "Optional map from a category name "
+                        "to its hint words; without it the category name's "
+                        "own words are used.",
+                    },
+                },
+                "required": ["text", "categories"],
             },
         },
     },

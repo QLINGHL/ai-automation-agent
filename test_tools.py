@@ -266,6 +266,169 @@ def test_extract_structured_llm_failure_falls_back_offline():
 
 
 # --------------------------------------------------------------------------
+# classify_text
+# --------------------------------------------------------------------------
+
+
+class _CannedLLM:
+    """Pretends to be llm.LLMClient with a canned completion."""
+
+    available = True
+
+    def __init__(self, reply: str):
+        self._reply = reply
+
+    def complete(self, prompt, system=""):
+        return self._reply
+
+
+def test_classify_text_offline_picks_keyword_category():
+    result = tools.classify_text(
+        "My invoice is wrong and I need a refund for the double charge.",
+        ["billing", "shipping", "technical"],
+        keywords={
+            "billing": ["invoice", "refund", "charge", "payment"],
+            "shipping": ["delivery", "tracking", "package"],
+            "technical": ["crash", "error", "bug"],
+        },
+    )
+    assert result["label"] == "billing"
+    assert result["scores"] == {"billing": 3, "shipping": 0, "technical": 0}
+    assert result["confidence"] == 1.0
+    assert result["method"] == "offline"
+
+
+def test_classify_text_offline_derives_keywords_from_category_names():
+    result = tools.classify_text(
+        "The shipping was slow and the tracking page never updated.",
+        ["billing", "shipping"],
+    )
+    assert result["label"] == "shipping"
+    assert result["scores"] == {"billing": 0, "shipping": 1}
+    assert result["confidence"] == 1.0
+
+
+def test_classify_text_offline_confidence_is_share_of_hits():
+    result = tools.classify_text(
+        "Refund please, and also the delivery was late twice.",
+        ["billing", "shipping"],
+        keywords={
+            "billing": ["refund", "invoice"],
+            "shipping": ["delivery"],
+        },
+    )
+    assert result["label"] == "billing"
+    assert result["scores"] == {"billing": 1, "shipping": 1}
+    assert result["confidence"] == 0.5  # tie broken by category order
+
+
+def test_classify_text_offline_phrase_keywords_match():
+    result = tools.classify_text(
+        "I lost my credit card and need to update my payment method.",
+        ["billing", "technical"],
+        keywords={"billing": ["credit card", "payment"], "technical": ["crash"]},
+    )
+    assert result["label"] == "billing"
+    assert result["scores"]["billing"] == 2
+
+
+def test_classify_text_offline_matches_word_variants():
+    result = tools.classify_text(
+        "The app keeps crashing on startup.",
+        ["billing", "technical"],
+        keywords={"billing": ["invoice"], "technical": ["crash", "error"]},
+    )
+    assert result["label"] == "technical"
+    assert result["scores"]["technical"] == 1  # "crashing" counts for "crash"
+
+
+def test_classify_text_offline_no_match_returns_none():
+    result = tools.classify_text(
+        "Just saying hello, hope you are having a nice day.",
+        ["billing", "shipping"],
+        keywords={"billing": ["invoice"], "shipping": ["delivery"]},
+    )
+    assert result == {
+        "label": None,
+        "confidence": 0.0,
+        "scores": {"billing": 0, "shipping": 0},
+        "method": "offline",
+    }
+
+
+def test_classify_text_empty_text_skips_llm():
+    llm = _CannedLLM('{"label": "billing", "confidence": 0.9}')
+    result = tools.classify_text("", ["billing", "shipping"], llm=llm)
+    assert result["label"] is None
+    assert result["method"] == "offline"
+
+
+def test_classify_text_rejects_bad_categories():
+    for bad in ([], ["billing", "Billing"], ["billing", "  "], "billing"):
+        try:
+            tools.classify_text("some text", bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"expected ValueError for categories={bad!r}")
+
+
+def test_classify_text_rejects_keywords_for_unknown_category():
+    try:
+        tools.classify_text(
+            "some text", ["billing"], keywords={"other": ["x"]}
+        )
+    except ValueError:
+        return
+    raise AssertionError("expected ValueError for unknown keyword category")
+
+
+def test_classify_text_llm_mode_parses_label_and_confidence():
+    result = tools.classify_text(
+        "The app crashes every time I open settings.",
+        ["billing", "shipping", "technical"],
+        llm=_CannedLLM(
+            'Sure! ```json\n{"label": "Technical", "confidence": 0.92}\n```'
+        ),
+    )
+    assert result["label"] == "technical"  # normalized to the canonical spelling
+    assert result["confidence"] == 0.92
+    assert result["method"] == "llm"
+
+
+def test_classify_text_llm_unknown_label_falls_back_offline():
+    result = tools.classify_text(
+        "My invoice is wrong and I need a refund.",
+        ["billing", "shipping"],
+        keywords={"billing": ["invoice", "refund"], "shipping": ["delivery"]},
+        llm=_CannedLLM('{"label": "other", "confidence": 0.9}'),
+    )
+    assert result["label"] == "billing"
+    assert result["method"] == "offline"
+
+
+def test_classify_text_llm_malformed_json_falls_back_offline():
+    result = tools.classify_text(
+        "The delivery was late.",
+        ["billing", "shipping"],
+        keywords={"billing": ["invoice"], "shipping": ["delivery"]},
+        llm=_CannedLLM("I think this is about shipping, probably."),
+    )
+    assert result["label"] == "shipping"
+    assert result["method"] == "offline"
+
+
+def test_classify_text_llm_failure_falls_back_offline():
+    result = tools.classify_text(
+        "The delivery was late.",
+        ["billing", "shipping"],
+        keywords={"billing": ["invoice"], "shipping": ["delivery"]},
+        llm=_BrokenLLM(),
+    )
+    assert result["label"] == "shipping"
+    assert result["method"] == "offline"
+
+
+# --------------------------------------------------------------------------
 # fetch_url cache
 # --------------------------------------------------------------------------
 
