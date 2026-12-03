@@ -92,6 +92,11 @@ def build_registry(llm: LLMClient) -> dict:
             indent=2,
             ensure_ascii=False,
         ),
+        "sentiment_text": lambda text: json.dumps(
+            tools.sentiment_text(text, llm=llm),
+            indent=2,
+            ensure_ascii=False,
+        ),
     }
 
 
@@ -270,6 +275,21 @@ TOOL_SCHEMAS = [
                     },
                 },
                 "required": ["text", "categories"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "sentiment_text",
+            "description": "Classify the sentiment of a text as positive, "
+            "negative or neutral and return it with a 0-1 confidence plus "
+            "offline lexicon hit counts. LLM mode when an API key is set, "
+            "deterministic offline lexicon scoring otherwise.",
+            "parameters": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
             },
         },
     },

@@ -207,7 +207,7 @@ def test_registry_csv_to_markdown_and_schema():
     assert "| 1003 |" not in markdown
     names = [s["function"]["name"] for s in agent.TOOL_SCHEMAS]
     assert "csv_to_markdown" in names
-    assert len(names) == 12
+    assert len(names) == 13
 
 
 def test_registry_classify_text_and_schema():
@@ -225,6 +225,19 @@ def test_registry_classify_text_and_schema():
     assert "classify_text" in names
     schema = next(s for s in agent.TOOL_SCHEMAS if s["function"]["name"] == "classify_text")
     assert schema["function"]["parameters"]["required"] == ["text", "categories"]
+
+
+def test_registry_sentiment_text_and_schema():
+    registry = agent.build_registry(None)
+    result = json.loads(
+        registry["sentiment_text"]("I love this, it's amazing and wonderful!")
+    )
+    assert result["sentiment"] == "positive"
+    assert result["method"] == "offline"
+    names = [s["function"]["name"] for s in agent.TOOL_SCHEMAS]
+    assert "sentiment_text" in names
+    schema = next(s for s in agent.TOOL_SCHEMAS if s["function"]["name"] == "sentiment_text")
+    assert schema["function"]["parameters"]["required"] == ["text"]
 
 
 if __name__ == "__main__":

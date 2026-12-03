@@ -6,7 +6,7 @@ Every tool is a plain Python function. The same functions are:
 * called directly by the deterministic offline pipeline in demo mode.
 
 Tools that conceptually need an LLM (summarize / key points / translate /
-classify / structured extraction) accept an optional ``llm`` argument. When no LLM is available they fall back
+classify / sentiment / structured extraction) accept an optional ``llm`` argument. When no LLM is available they fall back
 to deterministic offline implementations, so the full workflow always runs
 end to end -- with or without an API key. The data tools (``analyze_csv``,
 ``extract_keywords``, ``text_stats``) are pure standard library and work
@@ -783,6 +783,139 @@ def classify_text(
                 raise ValueError("model returned an invalid label or confidence")
             return {
                 "label": match,
+                "confidence": round(confidence, 4),
+                "scores": offline["scores"],
+                "method": "llm",
+            }
+        except Exception:
+            pass  # any LLM failure falls back to the offline scorer
+    return offline
+
+
+# --------------------------------------------------------------------------
+# Sentiment analysis (LLM mode + offline lexicon fallback)
+# --------------------------------------------------------------------------
+
+SENTIMENTS = ("positive", "negative", "neutral")
+
+# Small curated English lexicon for the offline scorer. It is a coarse
+# signal on purpose: the LLM path handles nuance (sarcasm, mixed feelings,
+# domain wording) and the offline path only has to stay deterministic and
+# usable in demo mode. Word-boundary matching reuses _term_pattern, so
+# "loved" counts for "love" and "bad" never matches "badge".
+_POSITIVE_WORDS = [
+    "love", "great", "excellent", "amazing", "wonderful", "fantastic",
+    "awesome", "good", "happy", "pleased", "satisfied", "delightful",
+    "brilliant", "perfect", "enjoy", "recommend", "impressive", "helpful",
+    "friendly", "beautiful", "superb", "fast",
+]
+_NEGATIVE_WORDS = [
+    "hate", "terrible", "awful", "horrible", "bad", "worst", "disappointed",
+    "disappointing", "poor", "slow", "broken", "useless", "frustrating",
+    "annoying", "angry", "unhappy", "dissatisfied", "waste", "rude",
+    "overpriced", "buggy",
+]
+
+# A lexicon hit preceded (directly, or with one word in between) by a
+# negation flips polarity: "not good" counts as negative, "not bad" as
+# positive. The "n't" alternative has no leading \b on purpose: inside
+# "wasn't" the n follows a word character, so \b never matches there.
+_NEGATION_RE = r"(?:\bnot\b|\bnever\b|\bno\b|n't)\s+(?:\w+\s+)?"
+
+
+def _lexicon_hits(text: str, terms: list[str]) -> tuple[int, int]:
+    """Count (plain, negated) occurrences of ``terms`` in ``text``.
+
+    ``plain`` counts every word-boundary hit; ``negated`` counts the
+    subset preceded by a negation word. Each occurrence is counted at
+    most once in either bucket.
+    """
+    lowered = text.lower()
+    plain = 0
+    negated = 0
+    for term in terms:
+        plain += len(re.findall(_term_pattern(term), lowered))
+        negated += len(re.findall(_NEGATION_RE + _term_pattern(term), lowered))
+    return plain, negated
+
+
+def _offline_sentiment(text: str) -> dict:
+    """Score positive vs negative lexicon hits; ties and empty texts are neutral.
+
+    Returns ``{"sentiment", "confidence", "scores", "method"}`` where
+    ``scores`` are the effective hit counts after negation flipping and
+    ``confidence`` is the winner's share of all hits (0.5 on a tie,
+    0.0 when nothing matched at all).
+    """
+    pos_plain, pos_negated = _lexicon_hits(text, _POSITIVE_WORDS)
+    neg_plain, neg_negated = _lexicon_hits(text, _NEGATIVE_WORDS)
+    positive = pos_plain - pos_negated + neg_negated
+    negative = neg_plain - neg_negated + pos_negated
+    scores = {"positive": positive, "negative": negative}
+    total = positive + negative
+    if total == 0:
+        return {
+            "sentiment": "neutral",
+            "confidence": 0.0,
+            "scores": scores,
+            "method": "offline",
+        }
+    if positive == negative:
+        return {
+            "sentiment": "neutral",
+            "confidence": 0.5,
+            "scores": scores,
+            "method": "offline",
+        }
+    sentiment = "positive" if positive > negative else "negative"
+    return {
+        "sentiment": sentiment,
+        "confidence": round(max(positive, negative) / total, 4),
+        "scores": scores,
+        "method": "offline",
+    }
+
+
+def sentiment_text(text: str, llm=None) -> dict:
+    """Classify the sentiment of a text as positive / negative / neutral.
+
+    With an LLM available, the model picks the sentiment and a 0-1
+    confidence and returns them as JSON; an unparsable answer, a label
+    outside positive/negative/neutral, an out-of-range confidence, or
+    any LLM error falls back to the deterministic offline lexicon
+    scorer, so the tool always returns a usable result. The returned
+    dict is ``{"sentiment", "confidence", "scores", "method"}``, where
+    ``scores`` are the offline lexicon hit counts (also in LLM mode,
+    as a diagnostic) and ``method`` is ``"llm"`` or ``"offline"``.
+    Empty text never reaches the LLM: it is neutral with confidence 0.0.
+    """
+    text = (text or "")[:MAX_TEXT_CHARS]
+
+    offline = _offline_sentiment(text)
+    if not text.strip():
+        return offline
+
+    if llm is not None and llm.available:
+        try:
+            raw = llm.complete(
+                "Classify the sentiment of the text below as exactly one "
+                'of "positive", "negative" or "neutral". Return ONLY a '
+                'JSON object like {"sentiment": "<one of the three>", '
+                '"confidence": 0.0-1.0}. Do not add commentary or other '
+                "keys.\n\n"
+                f"Text:\n{text}",
+                system="You are a precise sentiment-analysis assistant. "
+                "Output only valid JSON, no commentary.",
+            )
+            parsed = _extract_first_json(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("model output is not a JSON object")
+            sentiment = str(parsed.get("sentiment") or "").strip().lower()
+            confidence = float(parsed.get("confidence"))
+            if sentiment not in SENTIMENTS or not 0.0 <= confidence <= 1.0:
+                raise ValueError("model returned an invalid sentiment or confidence")
+            return {
+                "sentiment": sentiment,
                 "confidence": round(confidence, 4),
                 "scores": offline["scores"],
                 "method": "llm",

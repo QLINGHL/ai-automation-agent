@@ -25,10 +25,11 @@ and keyword analysis of the free-text column.
   estimated offline (one token per CJK character, one per four other
   characters). The same counters are available in code via
   `AgentRunStats`, passed to `run_llm_agent(..., stats=stats)`.
-- **Tool registry** — twelve focused tools, each a plain Python function:
+- **Tool registry** — thirteen focused tools, each a plain Python function:
   `fetch_url`, `read_file`, `save_to_file`, `summarize_text`,
   `extract_key_points`, `translate_text`, `extract_keywords`, `analyze_csv`,
-  `csv_to_markdown`, `text_stats`, `extract_structured`, `classify_text`.
+  `csv_to_markdown`, `text_stats`, `extract_structured`, `classify_text`,
+  `sentiment_text`.
 - **Data reporting** — `analyze_csv` profiles any CSV with the standard
   library only (shape, inferred column types, min/max/mean, missing-value
   counts, row preview), and `extract_keywords` mines unigram + bigram
@@ -46,6 +47,14 @@ and keyword analysis of the free-text column.
   morphological variants like `crashing` counting for `crash`). An
   unparsable model answer, a label outside the list, or any LLM error falls
   back to the offline scorer, so the tool always returns a usable result.
+- **Sentiment analysis** — `sentiment_text` returns positive / negative /
+  neutral with a 0-1 confidence plus positive/negative lexicon hit counts.
+  With an API key the LLM judges the sentiment (sarcasm and mixed feelings
+  included); otherwise a deterministic offline lexicon scorer runs, with
+  simple negation handling ("not good" counts as negative, "not bad" as
+  positive). Any unparsable answer, invalid label, or LLM error falls back
+  to the offline scorer. Use it to triage reviews and feedback before
+  `classify_text` routes them by topic.
 - **Offline demo mode** — no API key? The same tools run in a deterministic
   pipeline: summarization and key-point extraction fall back to a
   frequency-based extractive algorithm, and translation returns a clearly
@@ -249,10 +258,11 @@ Column revenue ranges from 45 to 779.94 with a mean of 262.6683. ...
 
 Add a tool in three steps: write the function in `tools.py`, register it in
 `build_registry()`, and add its JSON schema to `TOOL_SCHEMAS` in `agent.py`.
-The agent loop and the CLI pick it up automatically. `classify_text`
+The agent loop and the CLI pick it up automatically. `sentiment_text`
 is the latest example: it reuses the `_extract_first_json` helper from
-`extract_structured` for the LLM path and only adds the offline keyword
-scorer, so it needed no new parsing logic.
+`extract_structured` and the `_term_pattern` word-boundary matcher from
+`classify_text` for the LLM path and only adds the lexicon scorer plus
+negation handling, so it needed no new parsing logic.
 
 ## License
 

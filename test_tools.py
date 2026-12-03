@@ -429,6 +429,117 @@ def test_classify_text_llm_failure_falls_back_offline():
 
 
 # --------------------------------------------------------------------------
+# sentiment_text
+# --------------------------------------------------------------------------
+
+
+def test_sentiment_text_offline_positive():
+    result = tools.sentiment_text(
+        "I love this product, it's absolutely amazing and wonderful!"
+    )
+    assert result == {
+        "sentiment": "positive",
+        "confidence": 1.0,
+        "scores": {"positive": 3, "negative": 0},
+        "method": "offline",
+    }
+
+
+def test_sentiment_text_offline_negative():
+    result = tools.sentiment_text(
+        "This is terrible, the worst experience, completely useless."
+    )
+    assert result["sentiment"] == "negative"
+    assert result["scores"] == {"positive": 0, "negative": 3}
+    assert result["confidence"] == 1.0
+    assert result["method"] == "offline"
+
+
+def test_sentiment_text_offline_neutral_no_hits():
+    result = tools.sentiment_text("The package arrived on Tuesday.")
+    assert result == {
+        "sentiment": "neutral",
+        "confidence": 0.0,
+        "scores": {"positive": 0, "negative": 0},
+        "method": "offline",
+    }
+
+
+def test_sentiment_text_offline_tie_is_neutral():
+    result = tools.sentiment_text("Great price but terrible service.")
+    assert result["sentiment"] == "neutral"
+    assert result["scores"] == {"positive": 1, "negative": 1}
+    assert result["confidence"] == 0.5
+
+
+def test_sentiment_text_offline_negation_flips():
+    assert tools.sentiment_text("The food was not good at all.")[
+        "sentiment"
+    ] == "negative"
+    assert tools.sentiment_text("Not bad for the price, actually.")[
+        "sentiment"
+    ] == "positive"
+    assert tools.sentiment_text("The movie wasn't good, I left early.")[
+        "sentiment"
+    ] == "negative"
+    assert tools.sentiment_text("The service was not very slow.")[
+        "sentiment"
+    ] == "positive"
+
+
+def test_sentiment_text_offline_matches_word_variants():
+    result = tools.sentiment_text("I loved the new update, it works great.")
+    assert result["sentiment"] == "positive"
+    assert result["scores"] == {"positive": 2, "negative": 0}
+
+
+def test_sentiment_text_empty_text_skips_llm():
+    llm = _CannedLLM('{"sentiment": "positive", "confidence": 0.9}')
+    result = tools.sentiment_text("", llm=llm)
+    assert result["sentiment"] == "neutral"
+    assert result["method"] == "offline"
+
+
+def test_sentiment_text_llm_mode_parses_sentiment_and_confidence():
+    result = tools.sentiment_text(
+        "The support team was wonderful and fixed everything fast.",
+        llm=_CannedLLM(
+            'Sure! ```json\n{"sentiment": "Positive", "confidence": 0.95}\n```'
+        ),
+    )
+    assert result["sentiment"] == "positive"  # normalized to lowercase
+    assert result["confidence"] == 0.95
+    assert result["method"] == "llm"
+
+
+def test_sentiment_text_llm_invalid_label_falls_back_offline():
+    result = tools.sentiment_text(
+        "I love this product, it's amazing!",
+        llm=_CannedLLM('{"sentiment": "mixed", "confidence": 0.9}'),
+    )
+    assert result["sentiment"] == "positive"
+    assert result["method"] == "offline"
+
+
+def test_sentiment_text_llm_malformed_json_falls_back_offline():
+    result = tools.sentiment_text(
+        "This is terrible and useless.",
+        llm=_CannedLLM("Pretty negative overall, I would say."),
+    )
+    assert result["sentiment"] == "negative"
+    assert result["method"] == "offline"
+
+
+def test_sentiment_text_llm_failure_falls_back_offline():
+    result = tools.sentiment_text(
+        "This is terrible and useless.",
+        llm=_BrokenLLM(),
+    )
+    assert result["sentiment"] == "negative"
+    assert result["method"] == "offline"
+
+
+# --------------------------------------------------------------------------
 # fetch_url cache
 # --------------------------------------------------------------------------
 
